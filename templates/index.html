@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Blackjack Multiplayer - {{ player_id.upper() }}</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;500;600;700;800&family=Poppins:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <style>
+        .players-wrapper { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px; margin-bottom: 20px; }
+        .player-card { background: rgba(0,0,0,0.4); border-radius: 28px; padding: 15px; border: 1px solid rgba(255,215,0,0.3); transition: all 0.2s; }
+        .player-card.active { border: 2px solid #FFD966; box-shadow: 0 0 15px rgba(255,215,0,0.5); background: rgba(0,0,0,0.6); }
+        .player-card.me { background: rgba(30,60,50,0.6); border-color: #2ecc71; }
+        .player-name { font-size: 20px; font-weight: 700; color: #FFE5A3; margin-bottom: 10px; display: flex; justify-content: space-between; flex-wrap: wrap; }
+        .turn-indicator { font-size: 12px; background: #D4AF37; color: #1a1a2e; padding: 4px 10px; border-radius: 20px; }
+        .cards-container { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 12px 0; min-height: 120px; }
+        .card { width: 70px; height: 100px; }
+        .card-rank { font-size: 24px; }
+        .card-suit { font-size: 28px; }
+        .score-badge.small { font-size: 16px; padding: 4px 12px; display: inline-block; }
+        .bust-label { color: #e67e22; font-weight: bold; font-size: 14px; margin-top: 5px; }
+        @media (max-width: 700px) { .card { width: 55px; height: 80px; } .card-rank { font-size: 20px; } .card-suit { font-size: 22px; } }
+    </style>
+</head>
+<body>
+<div class="casino-bg">
+    <div class="overlay"></div>
+    <main class="game-container">
+        <div class="game-header">
+            <h1>🎰 BLACKJACK <span>MULTIPLAYER</span></h1>
+            <div class="dealer-status">
+                <span class="status-dot"></span> Anda sebagai <strong>{{ player_name }}</strong>
+            </div>
+        </div>
+
+        <div class="game-section dealer-area">
+            <div class="section-title"><span class="icon">👾</span> DEALER</div>
+            <div class="cards-container" id="dealerCards"></div>
+            <div class="score-badge" id="dealerScore"></div>
+        </div>
+
+        <div class="players-wrapper" id="playersWrapper"></div>
+
+        <div class="action-buttons">
+            <button id="hitBtn" class="btn-action hit">➕ HIT</button>
+            <button id="standBtn" class="btn-action stand">✋ STAND</button>
+            <button id="newGameBtn" class="btn-action newgame">🔄 NEW GAME</button>
+        </div>
+
+        <div class="message-box" id="gameMessage">Menunggu pemain lain bergabung...</div>
+    </main>
+</div>
+
+<script>
+    function renderCard(card, isHidden = false) {
+        if (isHidden) return `<div class="card card-back"><div class="card-inner"><div class="card-front">?</div></div></div>`;
+        const suit = card.suit;
+        const rank = card.rank;
+        const isRed = suit === '♥' || suit === '♦';
+        return `<div class="card ${isRed ? 'red' : 'black'}">
+                    <div class="card-inner">
+                        <div class="card-rank">${rank}</div>
+                        <div class="card-suit">${suit}</div>
+                    </div>
+                </div>`;
+    }
+
+    let previousState = null;
+
+    function updateUI(data) {
+        // Dealer
+        const dealerContainer = document.getElementById('dealerCards');
+        let dealerHtml = '';
+        if (!data.dealer_revealed && !data.game_over && data.game_started && data.dealer_hand_visible.length === 1) {
+            dealerHtml += renderCard(data.dealer_hand_visible[0], false);
+            dealerHtml += renderCard(null, true);
+        } else {
+            data.dealer_hand_visible.forEach(c => { dealerHtml += renderCard(c, false); });
+        }
+        if (dealerContainer.innerHTML !== dealerHtml) dealerContainer.innerHTML = dealerHtml;
+        
+        const dealerScoreSpan = document.getElementById('dealerScore');
+        let dealerScoreText = (data.dealer_score !== null) ? `🎯 ${data.dealer_score}` : '❓';
+        if (dealerScoreSpan.innerText !== dealerScoreText) dealerScoreSpan.innerText = dealerScoreText;
+
+        // Generate wrapper pemain jika belum ada atau berubah
+        const wrapper = document.getElementById('playersWrapper');
+        if (!previousState || JSON.stringify(previousState.players) !== JSON.stringify(data.players)) {
+            let html = '';
+            data.players.forEach(p => {
+                const isMe = p.is_me;
+                const activeClass = (data.current_player_id === p.id && !data.game_over && data.game_started) ? 'active' : '';
+                html += `
+                    <div class="player-card ${isMe ? 'me' : ''} ${activeClass}" id="${p.id}Card">
+                        <div class="player-name">
+                            <span>${isMe ? '🧑‍🎤 YOU' : '🧑‍🎤 ' + p.name}</span>
+                            <span class="turn-indicator" id="${p.id}Turn"></span>
+                        </div>
+                        <div class="cards-container" id="${p.id}Cards"></div>
+                        <div class="score-badge small" id="${p.id}Score"></div>
+                        <div class="bust-label" id="${p.id}Bust"></div>
+                    </div>
+                `;
+            });
+            wrapper.innerHTML = html;
+        }
+        
+        // Update setiap pemain
+        data.players.forEach(p => {
+            const cardsDiv = document.getElementById(`${p.id}Cards`);
+            if (cardsDiv) {
+                let cardsHtml = '';
+                p.hand.forEach(c => cardsHtml += renderCard(c, false));
+                if (cardsDiv.innerHTML !== cardsHtml) cardsDiv.innerHTML = cardsHtml;
+            }
+            const scoreSpan = document.getElementById(`${p.id}Score`);
+            if (scoreSpan && scoreSpan.innerText !== `🎯 ${p.score}`) scoreSpan.innerText = `🎯 ${p.score}`;
+            const bustSpan = document.getElementById(`${p.id}Bust`);
+            if (bustSpan) bustSpan.innerText = p.bust ? 'BUST!' : '';
+            
+            const turnSpan = document.getElementById(`${p.id}Turn`);
+            const isActive = (data.current_player_id === p.id && !data.game_over && data.game_started);
+            if (turnSpan) turnSpan.innerText = isActive ? '⬅️ GILIRAN' : '';
+        });
+        
+        // Pesan & tombol
+        const msgBox = document.getElementById('gameMessage');
+        let msg = '';
+        if (data.waiting_for_players) {
+            msg = `Menunggu pemain lain bergabung... (${data.players.length}/${data.max_players})`;
+        } else if (!data.game_started) {
+            msg = `Tekan NEW GAME untuk memulai (${data.players.length} pemain terdaftar)`;
+        } else if (data.game_over) {
+            msg = data.result_message + ' Tekan NEW GAME untuk bermain lagi.';
+        } else {
+            msg = data.result_message || 'Giliran Anda' + (data.current_player_id === data.my_player_id ? ' ✅' : '');
+        }
+        if (msgBox.innerText !== msg) msgBox.innerText = msg;
+        
+        const hitBtn = document.getElementById('hitBtn');
+        const standBtn = document.getElementById('standBtn');
+        const canAct = data.game_started && !data.game_over && data.current_player_id === data.my_player_id;
+        hitBtn.disabled = !canAct;
+        standBtn.disabled = !canAct;
+        hitBtn.style.opacity = canAct ? '1' : '0.5';
+        standBtn.style.opacity = canAct ? '1' : '0.5';
+        
+        previousState = data;
+    }
+
+    function fetchStatus() {
+        fetch('/api/status')
+            .then(res => res.json())
+            .then(data => updateUI(data))
+            .catch(err => console.error("Gagal fetch:", err));
+    }
+
+    function newGame() { fetch('/api/start', { method: 'POST' }).then(() => fetchStatus()); }
+    function hit() { fetch('/api/hit', { method: 'POST' }).then(() => fetchStatus()); }
+    function stand() { fetch('/api/stand', { method: 'POST' }).then(() => fetchStatus()); }
+
+    document.getElementById('newGameBtn').onclick = newGame;
+    document.getElementById('hitBtn').onclick = hit;
+    document.getElementById('standBtn').onclick = stand;
+    
+    setInterval(fetchStatus, 500);
+    fetchStatus();
+</script>
+</body>
+</html>
